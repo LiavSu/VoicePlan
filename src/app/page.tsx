@@ -26,6 +26,11 @@ const TaskManager = dynamic(() => import("@/components/TaskManager"), {
   ),
 });
 
+// Daily briefing card — needs the client-side session, so render client-only.
+const DailyBriefing = dynamic(() => import("@/components/DailyBriefing"), {
+  ssr: false,
+});
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AppState = "idle" | "recording" | "processing";
@@ -502,6 +507,9 @@ export default function VoicePlan() {
             </div>
           </div>
         </div>
+
+        {/* Daily briefing (Hebrew, RTL) */}
+        <DailyBriefing />
 
         {/* Mic panel */}
         <div className="rounded-3xl border border-white/[0.08] bg-white/[0.04] p-6 flex flex-col items-center gap-5">
