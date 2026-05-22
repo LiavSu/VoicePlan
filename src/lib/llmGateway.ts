@@ -25,20 +25,6 @@ export class LLMGatewayError extends Error {
   }
 }
 
-// Returns true when a Gemini SDK error indicates we should fall back to Grok
-// rather than abort. 429 (rate limit), 5xx, and network blips qualify.
-function shouldFallback(err: unknown): boolean {
-  if (!(err instanceof Error)) return true;
-  const msg = err.message.toLowerCase();
-  if (msg.includes("429") || msg.includes("rate")) return true;
-  if (msg.includes("500") || msg.includes("502") || msg.includes("503") || msg.includes("504")) return true;
-  if (msg.includes("quota") || msg.includes("exhaust")) return true;
-  if (msg.includes("fetch") || msg.includes("network") || msg.includes("timeout")) return true;
-  // Default: fall back. Both providers should be tried for any failure that
-  // is not a programmer mistake — and programmer mistakes are caught in dev.
-  return true;
-}
-
 async function callGemini(args: RunArgs): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
@@ -57,19 +43,30 @@ async function callGemini(args: RunArgs): Promise<string> {
   return text;
 }
 
+// xAI's OpenAI-compatible endpoint. The "grok-beta" model was retired — the
+// current production-grade fast model is "grok-4-fast". Override with
+// XAI_MODEL if you need to pin a specific snapshot.
+const DEFAULT_XAI_MODEL = "grok-4-fast";
+const XAI_BASE_URL = "https://api.x.ai/v1";
+
 async function callGrok(args: RunArgs): Promise<string> {
   const apiKey = process.env.XAI_API_KEY;
-  if (!apiKey) throw new Error("XAI_API_KEY is not set");
+  if (!apiKey || !apiKey.trim()) {
+    throw new Error("XAI_API_KEY is not set on the server");
+  }
+
+  const model = process.env.XAI_MODEL ?? DEFAULT_XAI_MODEL;
+  console.info(`[VoicePlan] Grok fallback — model=${model}, key length=${apiKey.length}`);
 
   const client = new OpenAI({
     apiKey,
-    baseURL: "https://api.x.ai/v1",
+    baseURL: XAI_BASE_URL,
   });
 
   const wantsJson = args.responseMimeType === "application/json";
 
   const completion = await client.chat.completions.create({
-    model: "grok-beta",
+    model,
     messages: [
       { role: "system", content: args.systemPrompt },
       { role: "user", content: args.userPrompt },
@@ -83,20 +80,16 @@ async function callGrok(args: RunArgs): Promise<string> {
   return text;
 }
 
-// Run the prompt against Gemini first; on rate limit or transient failure,
-// transparently retry the same prompt against Grok. The caller learns which
-// provider answered via `activeAI` so the UI can show the indicator badge.
+// Run the prompt against Gemini first; on ANY failure (including invalid API
+// key, rate limit, network blip, empty response), transparently retry against
+// Grok. The caller learns which provider answered via `activeAI`.
 export async function runWithFallback(args: RunArgs): Promise<RunResult> {
   try {
     const text = await callGemini(args);
     return { text, activeAI: "gemini" };
   } catch (geminiErr) {
     const geminiMsg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
-    console.warn("[VoicePlan] Gemini failed — attempting Grok fallback:", geminiMsg);
-
-    if (!shouldFallback(geminiErr)) {
-      throw new LLMGatewayError(geminiMsg, "skipped — non-recoverable Gemini error");
-    }
+    console.warn("[VoicePlan] Gemini failed — falling back to Grok:", geminiMsg);
 
     try {
       const text = await callGrok(args);

@@ -1,7 +1,7 @@
 import { getServerSession } from "next-auth";
 import { google } from "googleapis";
 import { authOptions } from "@/lib/auth";
-import { runWithFallback, type ActiveAI } from "@/lib/llmGateway";
+import { runWithFallback, LLMGatewayError, type ActiveAI } from "@/lib/llmGateway";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -150,6 +150,14 @@ export async function GET(): Promise<Response> {
     );
   }
 
+  // Surface which provider keys are present so the failure mode is debuggable
+  // from the server logs without leaking secrets.
+  console.info(
+    `[VoicePlan] /api/calendar/summary env check — GEMINI_API_KEY=${
+      process.env.GEMINI_API_KEY ? "present" : "MISSING"
+    }, XAI_API_KEY=${process.env.XAI_API_KEY ? "present" : "MISSING"}`
+  );
+
   const prompt = buildPrompt(events, new Date().toString());
 
   let markdown: string;
@@ -164,6 +172,20 @@ export async function GET(): Promise<Response> {
     markdown = result.text.trim();
     activeAI = result.activeAI;
   } catch (err) {
+    // The gateway falls back from Gemini → Grok on ANY error (invalid key,
+    // rate limit, network, empty response). If we end up here, BOTH providers
+    // failed — surface a clear breakdown of each side so the caller can act.
+    if (err instanceof LLMGatewayError) {
+      console.error(
+        `[VoicePlan] LLM gateway exhausted — Gemini: ${err.geminiError}, Grok: ${err.grokError}`
+      );
+      return Response.json(
+        {
+          error: `שני הספקים נכשלו. Gemini: ${err.geminiError}. Grok: ${err.grokError}.`,
+        } satisfies SummaryErrorResponse,
+        { status: 502 }
+      );
+    }
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[VoicePlan] /api/calendar/summary LLM gateway failed:", err);
     return Response.json(
