@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import dynamic from "next/dynamic";
+import Image from "next/image";
 import { signIn, signOut, useSession } from "next-auth/react";
 import type { ActiveAI } from "@/lib/llmGateway";
 import type { ConflictReport } from "@/types/conflict";
@@ -140,14 +141,16 @@ export default function VoicePlan() {
       <div className="mx-auto w-full max-w-6xl flex flex-col gap-5">
         {/* Header */}
         <div className="flex items-center justify-between pt-1">
-          <div>
-            <h1 className="text-white text-2xl font-bold tracking-tight">
-              Voice<span className="text-indigo-400">Plan</span>{" "}
-              <span className="text-slate-600 text-xs font-medium align-middle">
-                v3.0
-              </span>
-            </h1>
-            <div className="flex items-center gap-1.5 mt-0.5">
+          <div className="flex items-center gap-3">
+            <Image
+              src="/logo.png"
+              alt="VoicePlan Logo"
+              width={40}
+              height={40}
+              priority
+              className="rounded-xl flex-shrink-0"
+            />
+            <div className="flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full flex-shrink-0 ${
                   session ? "bg-emerald-400 animate-pulse" : "bg-slate-600"
