@@ -16,6 +16,9 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "VoicePlan – AI Voice to Calendar",
   description: "Turn voice notes into calendar events with AI",
+  icons: {
+    apple: "/apple-icon.png",
+  },
 };
 
 export default function RootLayout({
