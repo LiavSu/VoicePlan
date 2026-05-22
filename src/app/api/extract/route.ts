@@ -1,9 +1,9 @@
 import { getServerSession } from "next-auth";
 import type { NextRequest } from "next/server";
 import { google } from "googleapis";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { authOptions } from "@/lib/auth";
 import type { Task } from "@/store/useTaskStore";
+import { runWithFallback, LLMGatewayError, type ActiveAI } from "@/lib/llmGateway";
 
 interface ExtractErrorResponse {
   error: string;
@@ -78,22 +78,24 @@ COGNITIVE SCHEDULING RULES:
 
 5. TASK EXTRACTION: Extract every distinct task mentioned. Do NOT merge tasks. Preserve titles in Hebrew exactly as spoken.
 
-6. OUTPUT FIELDS:
+6. SOFT NIGHT CONSTRAINTS (CRITICAL):
+   - The night window is 22:00–06:00 local time.
+   - You MUST NEVER default, guess, or auto-resolve a task into the night window. Generic / floating tasks ALWAYS land between 06:00 and 22:00 local time.
+   - Scheduling INSIDE 22:00–06:00 is permitted ONLY when the user's transcript explicitly states a night time — e.g. "ב-23:00 בלילה", "ב-2 בלילה", "ב-5 לפנות בוקר", "בחצות", "אחרי חצות". In that case, honor the explicit time exactly.
+   - If a collision push would land a task inside the night window, instead skip the night window entirely and schedule for 06:00 the next morning (or the next free daylight slot).
+   - When 09:00 default is unavailable, prefer the nearest free slot still inside 06:00–22:00.
+
+7. OUTPUT FIELDS:
    - "id": always "" (the server assigns UUIDs)
    - "wasRescheduled": true ONLY when you moved the time due to a conflict with a busy block
    - "conflictReason": a short Hebrew explanation when wasRescheduled is true (e.g. "הוזז ל-13:00 עקב התנגשות עם 'פגישת צוות'"), otherwise null
+   - "floating": true when the transcript mentions NO specific time at all (e.g. "תזכיר לי להתקשר לאמא"). For floating tasks, set datetime to the default 09:00 next-business-day anchor but keep floating=true so the UI can surface it separately. false when a time was specified or strongly implied.
 
 Return ONLY valid JSON — no markdown, no commentary:
-{ "tasks": [ { "id": "", "title": string, "datetime": string, "urgency": "low"|"normal"|"high", "status": "pending", "wasRescheduled": boolean, "conflictReason": string | null } ] }`;
+{ "tasks": [ { "id": "", "title": string, "datetime": string, "urgency": "low"|"normal"|"high", "status": "pending", "wasRescheduled": boolean, "conflictReason": string | null, "floating": boolean } ] }`;
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    const body: ExtractErrorResponse = { error: "Gemini API key is not configured." };
-    return Response.json(body, { status: 500 });
-  }
-
   let text: string;
   let currentDateTime: string;
   try {
@@ -109,56 +111,42 @@ export async function POST(request: NextRequest): Promise<Response> {
     return Response.json(err, { status: 400 });
   }
 
-  // Pre-fetch Google Calendar busy blocks if the user has an active session.
   let busyBlocks: BusyBlock[] = [];
   try {
     const session = await getServerSession(authOptions);
-    console.log("[VoicePlan] SESSION USER:", session?.user?.email ?? "none");
-    console.log("[VoicePlan] ACCESS TOKEN PRESENT:", !!session?.accessToken);
-
     if (session?.accessToken) {
       busyBlocks = await fetchBusyBlocks(session.accessToken);
-    } else {
-      console.warn("[VoicePlan] No accessToken in session — Gemini will receive empty schedule context.");
     }
   } catch (err) {
     console.error("[VoicePlan] getServerSession FAILED:", err);
   }
 
-  console.log("[VoicePlan] FETCHED BUSY BLOCKS:", JSON.stringify(busyBlocks, null, 2));
-
   const systemPrompt = buildSystemPrompt(currentDateTime, busyBlocks);
 
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash",
-    systemInstruction: systemPrompt,
-    generationConfig: {
-      responseMimeType: "application/json",
-    },
-  });
-
   let content: string;
+  let activeAI: ActiveAI;
   try {
-    const result = await model.generateContent(text);
-    content = result.response.text();
+    const result = await runWithFallback({
+      systemPrompt,
+      userPrompt: text,
+      responseMimeType: "application/json",
+    });
+    content = result.text;
+    activeAI = result.activeAI;
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Gemini API error.";
-    console.error("[VoicePlan] GEMINI API ERROR:", err);
-    return Response.json({ error: message } satisfies ExtractErrorResponse, { status: 502 });
+    const msg = err instanceof LLMGatewayError ? err.message : err instanceof Error ? err.message : "LLM gateway failure.";
+    console.error("[VoicePlan] LLM gateway error:", err);
+    return Response.json({ error: msg } satisfies ExtractErrorResponse, { status: 502 });
   }
-
-  if (!content) {
-    return Response.json({ error: "Gemini returned an empty response." } satisfies ExtractErrorResponse, { status: 500 });
-  }
-
-  console.log("[VoicePlan] LLM JSON RESPONSE:", content);
 
   let parsed: { tasks?: unknown[] };
   try {
     parsed = JSON.parse(content) as { tasks?: unknown[] };
   } catch {
-    return Response.json({ error: "Failed to parse JSON from Gemini response." } satisfies ExtractErrorResponse, { status: 500 });
+    return Response.json(
+      { error: "Failed to parse JSON from LLM response." } satisfies ExtractErrorResponse,
+      { status: 500 }
+    );
   }
 
   const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
@@ -172,7 +160,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       status: "pending" as const,
       wasRescheduled: t.wasRescheduled === true,
       conflictReason: typeof t.conflictReason === "string" ? t.conflictReason : null,
+      floating: t.floating === true,
     }));
 
-  return Response.json({ tasks });
+  return Response.json({ tasks, activeAI });
 }

@@ -1,7 +1,7 @@
 import { getServerSession } from "next-auth";
 import { google } from "googleapis";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { authOptions } from "@/lib/auth";
+import { runWithFallback, type ActiveAI } from "@/lib/llmGateway";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -21,6 +21,7 @@ interface SummarySuccessResponse {
   markdown: string;
   eventCount: number;
   events: CalendarEvent[];
+  activeAI: ActiveAI;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -137,14 +138,6 @@ export async function GET(): Promise<Response> {
     );
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return Response.json(
-      { error: "Gemini API key is not configured." } satisfies SummaryErrorResponse,
-      { status: 500 }
-    );
-  }
-
   let events: CalendarEvent[];
   try {
     events = await fetchTodaysEvents(session.accessToken);
@@ -160,26 +153,28 @@ export async function GET(): Promise<Response> {
   const prompt = buildPrompt(events, new Date().toString());
 
   let markdown: string;
+  let activeAI: ActiveAI;
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      generationConfig: { responseMimeType: "text/plain" },
+    const result = await runWithFallback({
+      systemPrompt:
+        "You are a friendly Hebrew personal assistant. Return Markdown only — no code fences, no preamble.",
+      userPrompt: prompt,
+      responseMimeType: "text/plain",
     });
-    const result = await model.generateContent(prompt);
-    markdown = result.response.text().trim();
+    markdown = result.text.trim();
+    activeAI = result.activeAI;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error("[VoicePlan] /api/calendar/summary Gemini failed:", err);
+    console.error("[VoicePlan] /api/calendar/summary LLM gateway failed:", err);
     return Response.json(
-      { error: `Gemini summary failed: ${msg}` } satisfies SummaryErrorResponse,
+      { error: `Summary generation failed: ${msg}` } satisfies SummaryErrorResponse,
       { status: 502 }
     );
   }
 
   if (!markdown) {
     return Response.json(
-      { error: "Gemini returned an empty summary." } satisfies SummaryErrorResponse,
+      { error: "LLM returned an empty summary." } satisfies SummaryErrorResponse,
       { status: 500 }
     );
   }
@@ -191,6 +186,7 @@ export async function GET(): Promise<Response> {
     markdown,
     eventCount: events.length,
     events,
+    activeAI,
   };
   return Response.json(body);
 }

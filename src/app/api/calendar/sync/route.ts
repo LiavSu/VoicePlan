@@ -1,9 +1,9 @@
 import { getServerSession } from "next-auth";
 import type { NextRequest } from "next/server";
 import { google, type calendar_v3 } from "googleapis";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import { authOptions } from "@/lib/auth";
 import type { Task } from "@/store/useTaskStore";
+import { runWithFallback, type ActiveAI } from "@/lib/llmGateway";
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -28,6 +28,7 @@ interface ConflictReport {
   conflictingEvent: BusyBlock;
   verdict: ConcurrencyVerdict;
   action: "inserted_concurrently" | "skipped_needs_reschedule" | "inserted_no_conflict";
+  suggestedTime?: string;
 }
 
 function buildOAuthClient(accessToken: string) {
@@ -95,19 +96,12 @@ function overlaps(aStart: Date, aEnd: Date, bStart: string, bEnd: string): boole
   return aStart.getTime() < be && aEnd.getTime() > bs;
 }
 
-// Ask Gemini whether the proposed task and an existing busy block can multitask.
-async function askGeminiCanRunConcurrently(
+// Ask the LLM gateway (Gemini → Grok fallback) whether the proposed task and
+// an existing busy block can multitask.
+async function askLLMCanRunConcurrently(
   proposed: { title: string; start: string; end: string },
   existing: BusyBlock
-): Promise<ConcurrencyVerdict> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return {
-      canRunConcurrently: false,
-      reasoning: "Gemini API key missing — defaulting to safe reschedule.",
-    };
-  }
-
+): Promise<{ verdict: ConcurrencyVerdict; activeAI: ActiveAI | null }> {
   const systemPrompt = `You are a cognitive scheduling assistant. Given TWO events that overlap in time, decide whether a human can realistically perform BOTH at the same time (multitask).
 
 RULES:
@@ -125,31 +119,67 @@ Respond ONLY with strict JSON:
   });
 
   try {
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      systemInstruction: systemPrompt,
-      generationConfig: { responseMimeType: "application/json" },
+    const { text, activeAI } = await runWithFallback({
+      systemPrompt,
+      userPrompt: userPayload,
+      responseMimeType: "application/json",
     });
-
-    const result = await model.generateContent(userPayload);
-    const raw = result.response.text();
-    const parsed = JSON.parse(raw) as Partial<ConcurrencyVerdict>;
-
+    const parsed = JSON.parse(text) as Partial<ConcurrencyVerdict>;
     return {
-      canRunConcurrently: parsed.canRunConcurrently === true,
-      reasoning:
-        typeof parsed.reasoning === "string" && parsed.reasoning.trim()
-          ? parsed.reasoning.trim()
-          : "אין נימוק זמין.",
+      verdict: {
+        canRunConcurrently: parsed.canRunConcurrently === true,
+        reasoning:
+          typeof parsed.reasoning === "string" && parsed.reasoning.trim()
+            ? parsed.reasoning.trim()
+            : "אין נימוק זמין.",
+      },
+      activeAI,
     };
   } catch (err) {
-    console.error("[VoicePlan] askGeminiCanRunConcurrently failed:", err);
+    console.error("[VoicePlan] askLLMCanRunConcurrently failed:", err);
     return {
-      canRunConcurrently: false,
-      reasoning: "שגיאה בבדיקת מקביליות — נדרש תזמון מחדש.",
+      verdict: {
+        canRunConcurrently: false,
+        reasoning: "שגיאה בבדיקת מקביליות — נדרש תזמון מחדש.",
+      },
+      activeAI: null,
     };
   }
+}
+
+// Pick the first daylight-hour (06:00–22:00) gap >= durationMs after the
+// conflicting block ends. Pushes past 22:00 to next 06:00.
+function suggestNextSlot(
+  conflictEnd: string,
+  dayBusy: BusyBlock[],
+  durationMs = 60 * 60 * 1000
+): string {
+  let cursor = new Date(new Date(conflictEnd).getTime() + 15 * 60 * 1000);
+
+  const jumpToNextMorning = () => {
+    const next = new Date(cursor);
+    next.setDate(next.getDate() + 1);
+    next.setHours(6, 0, 0, 0);
+    cursor = next;
+  };
+
+  for (let i = 0; i < 96; i++) {
+    const hour = cursor.getHours();
+    if (hour >= 22) { jumpToNextMorning(); continue; }
+    if (hour < 6)  { cursor.setHours(6, 0, 0, 0); continue; }
+
+    const candidateEnd = new Date(cursor.getTime() + durationMs);
+    if (candidateEnd.getHours() >= 22 && candidateEnd.getDate() === cursor.getDate()) {
+      jumpToNextMorning();
+      continue;
+    }
+
+    const blocking = dayBusy.find((b) => overlaps(cursor, candidateEnd, b.start, b.end));
+    if (!blocking) return cursor.toISOString();
+
+    cursor = new Date(new Date(blocking.end).getTime() + 15 * 60 * 1000);
+  }
+  return cursor.toISOString();
 }
 
 // ─── POST — bulk insert tasks with concurrency check ─────────────────────────
@@ -164,6 +194,7 @@ interface SyncSuccessResponse {
   eventIds: string[];
   taskEventMap: Record<string, string>;
   conflicts: ConflictReport[];
+  activeAI: ActiveAI | null;
 }
 
 function dayKey(d: Date): string {
@@ -196,6 +227,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const taskEventMap: Record<string, string> = {};
   const conflicts: ConflictReport[] = [];
   const errors: string[] = [];
+  let lastActiveAI: ActiveAI | null = null;
 
   // Cache busy blocks per local-day to avoid refetching for tasks on the same day.
   const busyCache = new Map<string, BusyBlock[]>();
@@ -219,19 +251,23 @@ export async function POST(request: NextRequest): Promise<Response> {
     let verdict: ConcurrencyVerdict | null = null;
 
     if (conflict) {
-      verdict = await askGeminiCanRunConcurrently(
+      const concur = await askLLMCanRunConcurrently(
         { title: task.title, start: startTime.toISOString(), end: endTime.toISOString() },
         conflict
       );
+      verdict = concur.verdict;
+      if (concur.activeAI) lastActiveAI = concur.activeAI;
 
       if (!verdict.canRunConcurrently) {
-        // Skip insertion — caller must reschedule.
+        // Skip insertion — caller must confirm a reschedule via the modal.
+        const suggestedTime = suggestNextSlot(conflict.end, dayBusy);
         conflicts.push({
           taskId: task.id,
           taskTitle: task.title,
           conflictingEvent: conflict,
           verdict,
           action: "skipped_needs_reschedule",
+          suggestedTime,
         });
         continue;
       }
@@ -298,6 +334,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     eventIds,
     taskEventMap,
     conflicts,
+    activeAI: lastActiveAI,
   };
   return Response.json(response);
 }

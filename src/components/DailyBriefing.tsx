@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, type ReactNode } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useSession } from "next-auth/react";
-import { Loader2, RefreshCw, Sparkles, AlertCircle } from "lucide-react";
+import { Loader2, RefreshCw, Sparkles, AlertCircle, Volume2, Square } from "lucide-react";
+import type { ActiveAI } from "@/lib/llmGateway";
+import AIBadge from "./AIBadge";
 
 interface SummaryResponse {
   markdown: string;
   eventCount: number;
+  activeAI: ActiveAI;
 }
 
 interface ErrorResponse {
@@ -161,11 +164,20 @@ function BlockView({ block }: { block: Block }) {
 
 // ─── Component ───────────────────────────────────────────────────────────────
 
-export default function DailyBriefing() {
+interface DailyBriefingProps {
+  // Bumped by the parent after a successful sync to force a re-fetch.
+  refreshKey?: number;
+  onActiveAIChange?: (ai: ActiveAI) => void;
+}
+
+export default function DailyBriefing({ refreshKey, onActiveAIChange }: DailyBriefingProps = {}) {
   const { data: session, status } = useSession();
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeAI, setActiveAI] = useState<ActiveAI | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
 
   const fetchSummary = useCallback(async () => {
     setLoading(true);
@@ -178,6 +190,8 @@ export default function DailyBriefing() {
         setMarkdown(null);
       } else {
         setMarkdown(data.markdown);
+        setActiveAI(data.activeAI);
+        onActiveAIChange?.(data.activeAI);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error.";
@@ -186,13 +200,50 @@ export default function DailyBriefing() {
     } finally {
       setLoading(false);
     }
+  }, [onActiveAIChange]);
+
+  // Strip markdown symbols so TTS reads natural prose, not "hash hash".
+  const plainText = useMemo(() => {
+    if (!markdown) return "";
+    return markdown
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/[*_`~]/g, "")
+      .replace(/^-{3,}$/gm, "")
+      .replace(/\n{2,}/g, ". ")
+      .trim();
+  }, [markdown]);
+
+  const handleSpeak = useCallback(() => {
+    if (typeof window === "undefined" || !window.speechSynthesis) return;
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    if (!plainText) return;
+
+    const utterance = new SpeechSynthesisUtterance(plainText);
+    utterance.lang = "he-IL";
+    utterance.rate = 1;
+    utterance.pitch = 1;
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    utteranceRef.current = utterance;
+    window.speechSynthesis.speak(utterance);
+    setSpeaking(true);
+  }, [plainText, speaking]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+    };
   }, []);
 
   useEffect(() => {
     if (status === "authenticated") {
       void fetchSummary();
     }
-  }, [status, fetchSummary]);
+  }, [status, fetchSummary, refreshKey]);
 
   const blocks = useMemo(() => (markdown ? parseMarkdown(markdown) : []), [markdown]);
 
@@ -242,19 +293,31 @@ export default function DailyBriefing() {
               </p>
             </div>
           </div>
-          <button
-            onClick={() => void fetchSummary()}
-            disabled={loading}
-            className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors disabled:opacity-50"
-            aria-label="Refresh briefing"
-            title="Refresh briefing"
-          >
-            {loading ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <RefreshCw size={14} />
-            )}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <AIBadge ai={activeAI} size="xs" />
+            <button
+              onClick={handleSpeak}
+              disabled={!markdown || loading}
+              className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors disabled:opacity-40"
+              aria-label={speaking ? "עצור הקראה" : "הקרא בעברית"}
+              title={speaking ? "Stop speaking" : "Read aloud"}
+            >
+              {speaking ? <Square size={13} /> : <Volume2 size={14} />}
+            </button>
+            <button
+              onClick={() => void fetchSummary()}
+              disabled={loading}
+              className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors disabled:opacity-50"
+              aria-label="Refresh briefing"
+              title="Refresh briefing"
+            >
+              {loading ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Body */}

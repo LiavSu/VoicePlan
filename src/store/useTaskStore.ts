@@ -6,10 +6,14 @@ export interface Task {
   title: string;
   datetime: string;
   urgency: "low" | "normal" | "high";
-  status: "pending" | "completed";
+  // "pending" — local draft, "synced" — confirmed inserted to Google Calendar,
+  // "completed" — manually marked done.
+  status: "pending" | "synced" | "completed";
   wasRescheduled?: boolean;
   conflictReason?: string | null;
   googleEventId?: string;
+  // true when the user did not specify a time — surfaced separately in the UI.
+  floating?: boolean;
 }
 
 interface TaskStore {
@@ -55,7 +59,7 @@ export const useTaskStore = create<TaskStore>()(
         set((state) => ({
           tasks: state.tasks.map((t) =>
             t.id === id
-              ? { ...t, status: t.status === "pending" ? "completed" : "pending" }
+              ? { ...t, status: t.status === "completed" ? "pending" : "completed" }
               : t
           ),
         })),
