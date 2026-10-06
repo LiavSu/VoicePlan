@@ -1,5 +1,9 @@
 import type { NextRequest } from "next/server";
 
+import { MAX_AUDIO_BYTES, recordingFilename } from "@/lib/voiceRequest";
+
+export const maxDuration = 40;
+
 interface TranscribeErrorResponse {
   error: string;
 }
@@ -15,9 +19,8 @@ interface ElevenLabsSTTResponse {
   language_probability?: number;
 }
 
-// Cap uploads to 25 MB — ElevenLabs accepts much more, but anything larger
-// from a browser MediaRecorder almost certainly indicates a runaway session.
-const MAX_BYTES = 25 * 1024 * 1024;
+// Stay below the hosting platform request-body limit.
+const MAX_BYTES = MAX_AUDIO_BYTES;
 
 export async function POST(request: NextRequest): Promise<Response> {
   const apiKey = process.env.ELEVENLABS_API_KEY;
@@ -57,7 +60,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const ttsForm = new FormData();
   ttsForm.append("model_id", "scribe_v1");
   ttsForm.append("language_code", "heb");
-  ttsForm.append("file", audio, audio instanceof File ? audio.name : "recording.webm");
+  ttsForm.append("file", audio, recordingFilename(audio.type));
 
   let upstream: Response;
   try {
@@ -65,6 +68,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       method: "POST",
       headers: { "xi-api-key": apiKey },
       body: ttsForm,
+      signal: AbortSignal.timeout(30_000),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Network error.";

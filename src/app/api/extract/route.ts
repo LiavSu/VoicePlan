@@ -5,6 +5,8 @@ import { authOptions } from "@/lib/auth";
 import type { Task } from "@/store/useTaskStore";
 import { runWithFallback, LLMGatewayError, type ActiveAI } from "@/lib/llmGateway";
 
+export const maxDuration = 60;
+
 interface ExtractErrorResponse {
   error: string;
 }
@@ -34,7 +36,7 @@ async function fetchBusyBlocks(accessToken: string): Promise<BusyBlock[]> {
       singleEvents: true,
       orderBy: "startTime",
       maxResults: 50,
-    });
+    }, { timeout: 8_000, retry: false });
 
     return (res.data.items ?? [])
       .filter((e) => e.start?.dateTime && e.end?.dateTime)

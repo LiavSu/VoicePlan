@@ -37,7 +37,7 @@ async function callGemini(args: RunArgs): Promise<string> {
       responseMimeType: args.responseMimeType ?? "text/plain",
     },
   });
-  const result = await model.generateContent(args.userPrompt);
+  const result = await model.generateContent(args.userPrompt, { timeout: 20_000 });
   const text = result.response.text();
   if (!text) throw new Error("Gemini returned an empty response");
   return text;
@@ -61,6 +61,8 @@ async function callGrok(args: RunArgs): Promise<string> {
   const client = new OpenAI({
     apiKey,
     baseURL: XAI_BASE_URL,
+    timeout: 20_000,
+    maxRetries: 0,
   });
 
   const wantsJson = args.responseMimeType === "application/json";

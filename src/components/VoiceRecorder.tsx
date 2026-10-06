@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, Square, Sparkles, Zap, AlertCircle } from "lucide-react";
 import { useTaskStore, type Task } from "@/store/useTaskStore";
+import { requestJson, recordingFilename, MAX_AUDIO_BYTES } from "@/lib/voiceRequest";
 import type { ActiveAI } from "@/lib/llmGateway";
 
 type AppState = "idle" | "recording" | "processing";
@@ -15,10 +16,6 @@ interface TranscribeResponse {
 interface ExtractResponse {
   tasks: Task[];
   activeAI: ActiveAI;
-}
-
-interface ErrorResponse {
-  error: string;
 }
 
 const PROCESSING_STEPS = [
@@ -74,7 +71,10 @@ export default function VoiceRecorder({
   const [error, setError] = useState<string | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const stepRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pendingAudioRef = useRef<Blob | null>(null);
+  const transcriptRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const [canRetry, setCanRetry] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
@@ -90,20 +90,6 @@ export default function VoiceRecorder({
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [appState]);
 
-  // ── Processing step animation ──
-  useEffect(() => {
-    if (appState === "processing") {
-      setProcessingStep(0);
-      let step = 0;
-      stepRef.current = setInterval(() => {
-        step += 1;
-        if (step < PROCESSING_STEPS.length) setProcessingStep(step);
-        else if (stepRef.current) clearInterval(stepRef.current);
-      }, 1400);
-    }
-    return () => { if (stepRef.current) clearInterval(stepRef.current); };
-  }, [appState]);
-
   const stopStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -113,41 +99,54 @@ export default function VoiceRecorder({
 
   const transcribeAndExtract = useCallback(
     async (blob: Blob) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      pendingAudioRef.current = blob;
+      setCanRetry(false);
       setAppState("processing");
+      setProcessingStep(transcriptRef.current ? 1 : 0);
       setError(null);
 
       try {
-        // 1) Transcribe with ElevenLabs
-        const form = new FormData();
-        form.append("audio", blob, "recording.webm");
-        const trRes = await fetch("/api/transcribe", { method: "POST", body: form });
-        const trData = (await trRes.json()) as TranscribeResponse | ErrorResponse;
-        if (!trRes.ok || "error" in trData) {
-          throw new Error("error" in trData ? trData.error : "Transcription failed.");
+        if (blob.size > MAX_AUDIO_BYTES) {
+          throw new Error("ההקלטה גדולה מדי. יש להקליט הודעה קצרה יותר (עד 4 MB).");
         }
+        if (!transcriptRef.current) {
+          const form = new FormData();
+          form.append("audio", blob, recordingFilename(blob.type));
+          const trData = await requestJson<TranscribeResponse>("/api/transcribe", {
+            method: "POST", body: form,
+          }, 45_000);
+          if (!trData.text?.trim()) throw new Error("לא זוהה דיבור — נסה שוב.");
+          transcriptRef.current = trData.text;
+        }
+        setProcessingStep(1);
 
         // 2) Extract with Gemini → Grok gateway
-        const exRes = await fetch("/api/extract", {
+        const exData = await requestJson<ExtractResponse>("/api/extract", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            text: trData.text,
+            text: transcriptRef.current,
             currentDateTime: new Date().toString(),
           }),
-        });
-        const exData = (await exRes.json()) as ExtractResponse | ErrorResponse;
-        if (!exRes.ok || "error" in exData) {
-          throw new Error("error" in exData ? exData.error : "Extraction failed.");
+        }, 65_000);
+        if (!Array.isArray(exData.tasks) || exData.tasks.length === 0) {
+          throw new Error("לא זוהו משימות בהקלטה. נסה לתאר משימה ומועד לביצוע.");
         }
-
+        setProcessingStep(2);
         addTasks(exData.tasks);
+        pendingAudioRef.current = null;
+        transcriptRef.current = null;
         onActiveAIChange(exData.activeAI);
         onTasksExtracted(exData.tasks.length, exData.activeAI);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "שגיאה לא ידועה.";
         console.error("[VoicePlan] transcribe/extract pipeline failed:", err);
         setError(msg);
+        setCanRetry(blob.size <= MAX_AUDIO_BYTES);
       } finally {
+        busyRef.current = false;
         setAppState("idle");
       }
     },
@@ -155,23 +154,28 @@ export default function VoiceRecorder({
   );
 
   const handleStart = useCallback(async () => {
-    if (appState !== "idle") return;
+    if (appState !== "idle" || busyRef.current) return;
     setError(null);
 
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError("הדפדפן הזה לא תומך בהקלטת אודיו.");
       return;
     }
 
+    busyRef.current = true;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "אין הרשאה למיקרופון.";
+      busyRef.current = false;
       setError(`גישה למיקרופון נדחתה: ${msg}`);
       return;
     }
 
+    pendingAudioRef.current = null;
+    transcriptRef.current = null;
+    setCanRetry(false);
     streamRef.current = stream;
     chunksRef.current = [];
 
@@ -179,7 +183,15 @@ export default function VoiceRecorder({
     const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", ""];
     const mimeType = candidates.find((c) => !c || MediaRecorder.isTypeSupported(c)) ?? "";
 
-    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    } catch {
+      busyRef.current = false;
+      stopStream();
+      setError("לא ניתן להתחיל הקלטה בדפדפן הזה. נסה לפתוח ב-Safari או Chrome.");
+      return;
+    }
     recorderRef.current = recorder;
 
     recorder.ondataavailable = (e) => {
@@ -190,6 +202,7 @@ export default function VoiceRecorder({
         type: recorder.mimeType || "audio/webm",
       });
       stopStream();
+      busyRef.current = false;
       if (blob.size > 1024) {
         void transcribeAndExtract(blob);
       } else {
@@ -198,8 +211,21 @@ export default function VoiceRecorder({
       }
     };
 
-    recorder.start();
-    setAppState("recording");
+    recorder.onerror = () => {
+      recorder.onstop = null;
+      stopStream();
+      busyRef.current = false;
+      setAppState("idle");
+      setError("ההקלטה הופסקה בגלל שגיאת דפדפן. נסה שוב.");
+    };
+    try {
+      recorder.start();
+      setAppState("recording");
+    } catch {
+      stopStream();
+      busyRef.current = false;
+      setError("לא ניתן להתחיל הקלטה. נסה שוב.");
+    }
   }, [appState, stopStream, transcribeAndExtract]);
 
   const handleStop = useCallback(() => {
@@ -212,6 +238,7 @@ export default function VoiceRecorder({
     return () => {
       stopStream();
       if (recorderRef.current && recorderRef.current.state === "recording") {
+        recorderRef.current.onstop = null;
         recorderRef.current.stop();
       }
     };
@@ -239,6 +266,17 @@ export default function VoiceRecorder({
             <Sparkles className="text-indigo-500" size={12} />
             <span>ElevenLabs · Gemini + Grok</span>
           </div>
+          {canRetry && (
+            <button
+              onClick={() => {
+                const audio = pendingAudioRef.current;
+                if (audio) void transcribeAndExtract(audio);
+              }}
+              className="rounded-xl border border-indigo-400/40 px-4 py-2 text-sm text-indigo-200"
+            >
+              נסה שוב עם ההקלטה הקודמת
+            </button>
+          )}
           {error && (
             <p
               className="text-red-400 text-xs text-center px-2 flex items-center gap-1.5"

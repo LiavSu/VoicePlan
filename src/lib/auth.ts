@@ -37,6 +37,7 @@ async function refreshGoogleAccessToken(token: JWT): Promise<JWT> {
         refresh_token: token.refreshToken,
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(5_000),
     });
 
     const refreshed = (await response.json()) as GoogleRefreshResponse & { error?: string };
