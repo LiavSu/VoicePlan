@@ -1,35 +1,34 @@
 # VoicePlan
 
-VoicePlan הוא יומן קולי בעברית. מקליטים הודעה קולית חופשית ("מחר בעשר פגישה עם רואה החשבון, ותזכיר לי להתקשר לאמא"), והאפליקציה מתמללת אותה, מפרקת אותה למשימות עם תאריך ושעה ומכניסה אותן ל־Google Calendar אחרי אישור שלכם.
+VoicePlan is a Hebrew voice calendar. You record a free-form voice message ("tomorrow at ten a meeting with the accountant, and remind me to call mom"), and the app transcribes it, breaks it into tasks with a date and time, and adds them to Google Calendar after you approve them.
 
-> README זה נכתב כטיוטה שמחליפה את ה־README הגנרי של create-next-app שנמצא כרגע בריפו.
 
-## מה האפליקציה עושה
+## What the app does
 
-- **הקלטה קולית ותמלול:** ההקלטה נשלחת לשרת ומתומללת עם ElevenLabs Speech-to-Text (מודל Scribe, שתומך בעברית). אם העיבוד נתקע או נכשל, ההקלטה נשמרת ואפשר לנסות שוב בלי להקליט מחדש.
-- **חילוץ משימות:** מודל שפה הופך את התמלול לרשימת משימות. לכל משימה יש כותרת, תאריך ושעה, רמת דחיפות (low / normal / high) וסימון אם לא צוינה בה שעה ("משימה צפה").
-- **התחשבות ביומן הקיים:** לפני החילוץ האפליקציה קוראת את האירועים שכבר ביומן. אם השעה המבוקשת מתנגשת באירוע קיים, המשימה מוזזת לחלון הפנוי הבא, עם הסבר קצר בעברית למה היא הוזזה.
-- **טיוטות לפני שמירה:** המשימות מופיעות קודם כטיוטות. רק אחרי אישור הן נכתבות ל־Google Calendar.
-- **בדיקת התנגשויות בזמן הסנכרון:** אם משימה מתנגשת באירוע, מודל השפה בודק אם אפשר לעשות את שני הדברים במקביל. אם לא, נפתח חלון התנגשות שמציע את החלון הפנוי הבא בין 06:00 ל־22:00.
-- **סיכום יומי:** סיכום חם בעברית של אירועי היום, בפורמט Markdown עם אימוג'ים, או הצעות ליום פנוי.
-- **סקירת סוף יום:** מסך שמאפשר לדחות אירועים שלא בוצעו למועד אחר.
-- **גיבוי בין ספקי AI:** כל קריאה למודל שפה הולכת קודם ל־Gemini (gemini-2.5-flash). אם היא נכשלת מכל סיבה, האפליקציה עוברת אוטומטית ל־Grok דרך ה־API של xAI. בממשק מופיע תג שמראה איזה ספק ענה.
-- **התחברות עם Google:** NextAuth עם הרשאה ליומן (`calendar.events`) ורענון אוטומטי של טוקן הגישה.
+- **Voice recording and transcription:** The recording is sent to the server and transcribed with ElevenLabs Speech-to-Text (the Scribe model, which supports Hebrew). If processing stalls or fails, the recording is saved and you can try again without re-recording.
+- **Task extraction:** A language model turns the transcript into a list of tasks. Each task has a title, date and time, a priority level (low / normal / high), and a flag if no time was specified ("floating task").
+- **Accounts for the existing calendar:** Before extraction, the app reads the events already on the calendar. If the requested time conflicts with an existing event, the task is moved to the next free window, with a short Hebrew explanation of why it was moved.
+- **Drafts before saving:** Tasks first appear as drafts. Only after you approve them are they written to Google Calendar.
+- **Conflict checks at sync time:** If a task conflicts with an event, the language model checks whether both can be done at the same time. If not, a conflict dialog opens and suggests the next free window between 06:00 and 22:00.
+- **Daily briefing:** A warm Hebrew summary of the day's events, in Markdown format with emojis, or suggestions for a free day.
+- **End-of-day review:** A screen that lets you postpone events that were not completed to another time.
+- **AI provider fallback:** Every language-model call goes first to Gemini (gemini-2.5-flash). If it fails for any reason, the app automatically falls back to Grok through the xAI API. The interface shows a badge indicating which provider responded.
+- **Sign in with Google:** NextAuth with calendar permission (`calendar.events`) and automatic access-token refresh.
 
-## טכנולוגיות
+## Tech stack
 
-- Next.js 16 (App Router) ו־React 19, TypeScript
+- Next.js 16 (App Router) and React 19, TypeScript
 - Tailwind CSS 4
-- NextAuth 4 עם Google OAuth
+- NextAuth 4 with Google OAuth
 - googleapis (Google Calendar API)
 - ElevenLabs Speech-to-Text
-- `@google/generative-ai` (Gemini) ו־`openai` (לקריאה ל־API התואם של xAI)
-- Zustand (מצב המשימות בצד הלקוח, נשמר בדפדפן)
-- lucide-react לאייקונים
+- `@google/generative-ai` (Gemini) and `openai` (for calls to xAI's compatible API)
+- Zustand (client-side task state, persisted in the browser)
+- lucide-react for icons
 
-## התקנה והרצה
+## Setup and running
 
-דרישות: Node.js, חשבון Google Cloud עם OAuth Client ו־Google Calendar API מופעל, ומפתחות API ל־ElevenLabs ול־Gemini (מפתח xAI הוא אופציונלי, לגיבוי).
+Requirements: Node.js, a Google Cloud account with an OAuth Client and the Google Calendar API enabled, and API keys for ElevenLabs and Gemini (an xAI key is optional, for fallback).
 
 ```bash
 git clone https://github.com/LiavSu/VoicePlan.git
@@ -37,62 +36,62 @@ cd VoicePlan
 npm install
 ```
 
-צרו קובץ `.env.local` בתיקיית הפרויקט (קבצי `.env*` מוחרגים מגיט) והגדירו בו את המשתנים הבאים:
+Create a `.env.local` file in the project directory (`.env*` files are gitignored) and set the following variables:
 
-| משתנה | חובה | תפקיד |
+| Variable | Required | Purpose |
 |---|---|---|
-| `NEXTAUTH_SECRET` | כן | סוד להצפנת הסשן של NextAuth |
-| `NEXTAUTH_URL` | בפרודקשן | הכתובת הציבורית של האפליקציה (משתנה סטנדרטי של NextAuth) |
-| `GOOGLE_CLIENT_ID` | כן | מזהה OAuth Client של Google |
-| `GOOGLE_CLIENT_SECRET` | כן | הסוד של OAuth Client |
-| `ELEVENLABS_API_KEY` | כן | תמלול ההקלטות |
-| `GEMINI_API_KEY` | כן | מודל השפה הראשי |
-| `XAI_API_KEY` | לא | גיבוי כש־Gemini נכשל |
-| `XAI_MODEL` | לא | דריסת מודל ברירת המחדל של xAI (`grok-4-fast`) |
+| `NEXTAUTH_SECRET` | yes | Secret for encrypting the NextAuth session |
+| `NEXTAUTH_URL` | in production | The public URL of the app (a standard NextAuth variable) |
+| `GOOGLE_CLIENT_ID` | yes | Google OAuth Client ID |
+| `GOOGLE_CLIENT_SECRET` | yes | OAuth Client secret |
+| `ELEVENLABS_API_KEY` | yes | Transcription of recordings |
+| `GEMINI_API_KEY` | yes | Primary language model |
+| `XAI_API_KEY` | no | Fallback when Gemini fails |
+| `XAI_MODEL` | no | Override for the default xAI model (`grok-4-fast`) |
 
-ב־Google Cloud Console הוסיפו את כתובת ההפניה `http://localhost:3000/api/auth/callback/google`.
+In Google Cloud Console, add the redirect URI `http://localhost:3000/api/auth/callback/google`.
 
 ```bash
-npm run dev      # שרת פיתוח בכתובת http://localhost:3000
-npm run build    # בנייה לפרודקשן
-npm start        # הרצת הבנייה
+npm run dev      # development server at http://localhost:3000
+npm run build    # production build
+npm start        # run the build
 ```
 
-בדיקות (Node test runner, בודק את מנגנון הבקשות וה־timeout של ההקלטות):
+Tests (Node test runner, covers the request mechanism and recording timeouts):
 
 ```bash
 node --test tests/
 ```
 
-אזור הזמן ברירת המחדל לאירועים הוא `Asia/Jerusalem`.
+The default time zone for events is `Asia/Jerusalem`.
 
-## מבנה הפרויקט
+## Project structure
 
 ```
 src/
   app/
-    page.tsx                     המסך הראשי: הקלטה, טיוטות, יומן, סיכום יומי
+    page.tsx                     main screen: recording, drafts, calendar, daily briefing
     api/
-      auth/[...nextauth]/        התחברות עם Google
-      transcribe/                תמלול ההקלטה (ElevenLabs)
-      extract/                   חילוץ משימות מהתמלול, בהתחשב ביומן
-      calendar/sync/             הכנסת משימות ליומן ובדיקת התנגשויות (POST), עדכון אירוע (PATCH)
-      calendar/events/           קריאת אירועים והזזת אירוע (סקירת סוף יום)
-      calendar/summary/          סיכום יומי בעברית
+      auth/[...nextauth]/        sign in with Google
+      transcribe/                transcribe the recording (ElevenLabs)
+      extract/                   extract tasks from the transcript, accounting for the calendar
+      calendar/sync/             add tasks to the calendar and check conflicts (POST), update an event (PATCH)
+      calendar/events/           read events and move an event (end-of-day review)
+      calendar/summary/          daily briefing in Hebrew
   components/                    VoiceRecorder, DraftsColumn, CalendarColumn, ConflictModal,
-                                 DailyBriefing, EndOfDayReview, AIBadge ועוד
+                                 DailyBriefing, EndOfDayReview, AIBadge, and more
   lib/
-    auth.ts                      הגדרות NextAuth ורענון טוקן Google
-    llmGateway.ts                Gemini עם גיבוי ל־Grok
-    voiceRequest.ts              בקשות עם timeout ושמות קבצים לפי פורמט ההקלטה
-  store/useTaskStore.ts          מצב המשימות (Zustand)
+    auth.ts                      NextAuth configuration and Google token refresh
+    llmGateway.ts                Gemini with fallback to Grok
+    voiceRequest.ts              requests with timeout and filenames based on the recording format
+  store/useTaskStore.ts          task state (Zustand)
 tests/voice-request.test.mjs
 ```
 
-## צילומי מסך
+## Screenshots
 
-אין כרגע צילומי מסך בריפו (בתיקיית `public/` יש רק את הלוגו). מומלץ להוסיף תיקייה `docs/screenshots/` עם צילום של המסך הראשי, של חלון ההתנגשות ושל הסיכום היומי, ולקשר אליהם כאן.
+There are currently no screenshots in the repo (`public/` only has the logo). It is recommended to add a `docs/screenshots/` folder with shots of the main screen, the conflict dialog, and the daily briefing, and to link to them here.
 
-## סטטוס
+## Status
 
-פרויקט אישי בפיתוח פעיל. הממשק בעברית ומותאם למובייל ולמחשב. כל המפתחות נטענים ממשתני סביבה, ואין בריפו מפתחות או נתונים אישיים.
+A personal project in active development. The interface is in Hebrew and is adapted for mobile and desktop. All keys are loaded from environment variables, and the repo contains no keys or personal data.
